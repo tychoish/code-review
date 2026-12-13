@@ -378,4 +378,20 @@ browse command: C-u on `a' opens the link in the default browser."
     (goto-char (point-min))
     (should-error (code-review-open-pr-at-point) :type 'user-error)))
 
+;; The startup autoload for `browse-url' must not load code-review.
+(ert-deftest code-review-browse-test/autoload-registration-stays-light ()
+  (let ((file (locate-library "code-review-browse.el")))
+    (with-temp-buffer
+      (insert-file-contents file)
+      (goto-char (point-min))
+      (re-search-forward "^;;;###autoload\n(with-eval-after-load 'browse-url")
+      (goto-char (match-beginning 0))
+      (forward-line 1)
+      (let ((form (read (current-buffer))))
+        (should-not (string-match-p "code-review-browse-url-install" (format "%S" form)))
+        (let ((browse-url-default-handlers nil))
+          (eval (nth 2 form) t)
+          (should (equal (car browse-url-default-handlers)
+                         (cons code-review-browse-url-regexp 'code-review-browse-url))))))))
+
 ;;; code-review-browse-test.el ends here
