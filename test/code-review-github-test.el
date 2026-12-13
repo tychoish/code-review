@@ -173,6 +173,35 @@ bodyHTML."
           (should (string-match-p "markFileAsViewed" (cadr calls))))
       (fset 'ghub-query original))))
 
+(defclass code-review-github-test--local-comment ()
+  ((path :initarg :path)
+   (msg :initarg :msg)
+   (line :initarg :line :initform nil)
+   (side :initarg :side :initform nil)
+   (start-line :initarg :start-line :initform nil)
+   (start-side :initarg :start-side :initform nil)))
+
+(ert-deftest code-review-github-test/new-code-comment-file-only-payload ()
+  "`code-review-new-code-comment' sets subject_type \"file\" when line is nil."
+  (let ((orig (symbol-function 'ghub-post))
+        (code-review-auth-backend (lambda (&rest _) "tok"))
+        (pr (code-review-github-repo :owner "o" :repo "r" :number 1))
+        (comment (code-review-github-test--local-comment :path "a.el" :msg "Whole file"))
+        captured-payload)
+    (oset pr sha "deadbeef")
+    (unwind-protect
+        (progn
+          (fset 'ghub-post
+                (lambda (_url _params &rest args)
+                  (setq captured-payload (plist-get args :payload))))
+          (code-review-new-code-comment pr comment #'ignore)
+          (should (equal (alist-get 'path captured-payload) "a.el"))
+          (should (equal (alist-get 'body captured-payload) "Whole file"))
+          (should (equal (alist-get 'subject_type captured-payload) "file"))
+          (should-not (assq 'line captured-payload))
+          (should-not (assq 'side captured-payload)))
+      (fset 'ghub-post orig))))
+
 ;;; code-review-github-test.el ends here
 
 (defun code-review-github-test--wait (flag-fn)

@@ -380,18 +380,21 @@ fragment), :node (item response -> node id; default the response's
 
 (defun code-review-api-send--comment-problem (item)
   "Return why comment ITEM cannot be sent, or nil."
-  (cond
-   ((code-review-api-send--blank-p (plist-get item :path)) "comment has no path")
-   ((not (stringp (plist-get item :body))) "comment has no body")
-   ((string-empty-p (string-trim (plist-get item :body))) "comment body is empty")
-   ((not (integerp (plist-get item :line))) "comment has no line")
-   ((not (member (or (plist-get item :side) "RIGHT") '("LEFT" "RIGHT")))
-    "comment :side must be LEFT or RIGHT")
-   ((and (plist-get item :start-line) (not (integerp (plist-get item :start-line))))
-    "comment :start-line must be an integer")
-   ((and (plist-get item :start-line)
-         (not (member (plist-get item :start-side) '("LEFT" "RIGHT"))))
-    "comment :start-line needs :start-side LEFT or RIGHT")))
+  (let ((line (plist-get item :line)))
+    (cond
+     ((code-review-api-send--blank-p (plist-get item :path)) "comment has no path")
+     ((not (stringp (plist-get item :body))) "comment has no body")
+     ((string-empty-p (string-trim (plist-get item :body))) "comment body is empty")
+     ((and line (not (integerp line))) "comment :line must be an integer")
+     ((and line (not (member (or (plist-get item :side) "RIGHT") '("LEFT" "RIGHT"))))
+      "comment :side must be LEFT or RIGHT")
+     ((and (plist-get item :start-line) (not (integerp line)))
+      "comment :start-line needs an integer :line")
+     ((and (plist-get item :start-line) (not (integerp (plist-get item :start-line))))
+      "comment :start-line must be an integer")
+     ((and (plist-get item :start-line)
+           (not (member (plist-get item :start-side) '("LEFT" "RIGHT"))))
+      "comment :start-line needs :start-side LEFT or RIGHT"))))
 
 (defun code-review-api-send--submit-comment (item)
   "Return the `code-review-submit-local-comment' for comment ITEM."
@@ -509,10 +512,13 @@ One failing item never aborts the others.  Return a plist:
     (let* ((pr (code-review-api-send--make-pr repo number account))
            (acc (make-vector 7 nil))
            (review-event (or event (and (not (code-review-api-send--blank-p body)) "COMMENT")))
-           (fresh (seq-remove (lambda (c)
-                                (or (not (code-review-api-send--blank-p (plist-get c :remote-id)))
-                                    (code-review-api-send--comment-problem c)))
+           (fresh (seq-filter (lambda (c)
+                                (and (code-review-api-send--blank-p (plist-get c :remote-id))
+                                     (not (code-review-api-send--comment-problem c))
+                                     (integerp (plist-get c :line))))
                               comments))
+           (line-comments (seq-filter (lambda (c) (plist-get c :line)) comments))
+           (file-comments (seq-filter (lambda (c) (null (plist-get c :line))) comments))
            (head (when (or strict (and (null head-oid) (or review-event comments)))
                    (code-review-api-send--get
                     pr (format "/repos/%s/%s/pulls/%s" (oref pr owner) (oref pr repo) number))))
@@ -574,35 +580,38 @@ One failing item never aborts the others.  Return a plist:
               (code-review-api-send--fail acc 'review 'review result nil)))))
        (review-event
         (code-review-api-send--record acc 'skipped 'review nil (list :id 'review :reason 'empty))))
-      (if review-event
-          (seq-do (lambda (c)
-                    (if (not (code-review-api-send--blank-p (plist-get c :remote-id)))
-                        (code-review-api-send--record
-                         acc 'skipped (plist-get c :id) nil
-                         (list :id (plist-get c :id) :reason 'already-sent))
-                      (when-let* ((why (code-review-api-send--comment-problem c)))
-                        (code-review-api-send--fail
-                         acc (plist-get c :id) 'comment
-                         (cons :error (list :error why :kind 'invalid)) t))))
-                  comments)
-        (code-review-api-send--items
-         acc 'comment comments
-         :skip (lambda (c)
-                 (unless (code-review-api-send--blank-p (plist-get c :remote-id))
-                   'already-sent))
-         :check #'code-review-api-send--comment-problem
-         :match (lambda (_) (format "/pulls/%s/comments" number))
-         :send (lambda (c callback)
-                 (code-review-new-code-comment
-                  pr
-                  (code-review-api-send--comment
-                   :path (code-review-api-send--text (plist-get c :path))
-                   :msg (code-review-api-send--text (plist-get c :body))
-                   :line (plist-get c :line)
-                   :side (or (plist-get c :side) "RIGHT")
-                   :start-line (plist-get c :start-line)
-                   :start-side (plist-get c :start-side))
-                  callback))))
+      (when review-event
+        (seq-do (lambda (c)
+                  (if (not (code-review-api-send--blank-p (plist-get c :remote-id)))
+                      (code-review-api-send--record
+                       acc 'skipped (plist-get c :id) nil
+                       (list :id (plist-get c :id) :reason 'already-sent))
+                    (when-let* ((why (code-review-api-send--comment-problem c)))
+                      (code-review-api-send--fail
+                       acc (plist-get c :id) 'comment
+                       (cons :error (list :error why :kind 'invalid)) t))))
+                line-comments))
+      (let ((individual-comments (if review-event file-comments comments)))
+        (when individual-comments
+          (code-review-api-send--items
+           acc 'comment individual-comments
+           :skip (lambda (c)
+                   (unless (code-review-api-send--blank-p (plist-get c :remote-id))
+                     'already-sent))
+           :check #'code-review-api-send--comment-problem
+           :match (lambda (_) (format "/pulls/%s/comments" number))
+           :send (lambda (c callback)
+                   (let ((line (plist-get c :line)))
+                     (code-review-new-code-comment
+                      pr
+                      (code-review-api-send--comment
+                       :path (code-review-api-send--text (plist-get c :path))
+                       :msg (code-review-api-send--text (plist-get c :body))
+                       :line line
+                       :side (when line (or (plist-get c :side) "RIGHT"))
+                       :start-line (plist-get c :start-line)
+                       :start-side (plist-get c :start-side))
+                      callback))))))
 
       ;; 2. Replies, one request each so every outcome is its own.
       (code-review-api-send--items

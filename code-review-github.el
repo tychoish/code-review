@@ -543,9 +543,12 @@ For GitHub, prefer line/side and optional start_line/start_side; do not send pos
          (payload (a-alist 'path path
                            'body msg
                            'commit_id sha))
-         (payload (if (and line side)
-                      (a-assoc payload 'line line 'side side)
-                    payload))
+         (payload (cond
+                   ((and line side)
+                    (a-assoc payload 'line line 'side side))
+                   ((null line)
+                    (a-assoc payload 'subject_type "file"))
+                   (t payload)))
          (payload (if (and start-line start-side)
                       (a-assoc payload 'start_line start-line 'start_side start-side)
                     payload)))

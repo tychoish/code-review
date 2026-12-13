@@ -561,4 +561,34 @@
       (should (equal (plist-get c :node-id) "PRRC_2"))
       (should (equal (plist-get c :user) "you")))))
 
+(ert-deftest code-review-api-send-test/file-only-comment-with-and-without-event ()
+  "File-only comments (:line nil) send subject_type \"file\" individually even with :event."
+  (code-review-api-send-test--with-stubs
+    (let ((res (code-review-api-submit
+                "o/r" 7 :event "COMMENT" :head-oid "aaa111" :body "summary"
+                :comments '((:id "line1" :path "a.el" :body "line note" :line 4 :side "RIGHT")
+                            (:id "file1" :path "a.el" :body "file note" :line nil :side nil)))))
+      (should (equal (plist-get res :sent) '(review "line1" "file1")))
+      (should-not (plist-get res :failed))
+      (let ((review-payload (nth 2 (car (code-review-api-send-test--posts-to "/reviews"))))
+            (comment-payload (nth 2 (car (code-review-api-send-test--posts-to "/pulls/7/comments")))))
+        (should (= 1 (length (alist-get 'comments review-payload))))
+        (should (equal (alist-get 'subject_type comment-payload) "file"))
+        (should (equal (alist-get 'path comment-payload) "a.el"))
+        (should-not (assq 'line comment-payload))
+        (should-not (assq 'side comment-payload))))))
+
+(ert-deftest code-review-api-send-test/file-only-comment-without-event ()
+  "File-only comments without :event post individually and reject :start-line without :line."
+  (code-review-api-send-test--with-stubs
+    (let ((res (code-review-api-submit
+                "o/r" 7 :head-oid "aaa111"
+                :comments '((:id "ok" :path "a.el" :body "file note")
+                            (:id "bad" :path "a.el" :body "bad range" :start-line 2 :start-side "RIGHT")))))
+      (should (equal (plist-get res :sent) '("ok")))
+      (should (equal (seq-map (lambda (f) (plist-get f :id)) (plist-get res :failed)) '("bad")))
+      (let ((payload (nth 2 (car (code-review-api-send-test--posts-to "/pulls/7/comments")))))
+        (should (equal (alist-get 'subject_type payload) "file"))
+        (should-not (assq 'line payload))))))
+
 ;;; code-review-api-send-test.el ends here
